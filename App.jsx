@@ -134,10 +134,10 @@ function addLetterhead(doc, branding) {
   const pdfLogoW = branding?.logoPdf ? branding.logoPdfW : branding?.logoW;
   const pdfLogoH = branding?.logoPdf ? branding.logoPdfH : branding?.logoH;
   if (pdfLogo) {
-    const maxW = 30;
+    const maxW = 44;
     const ratio = (pdfLogoW && pdfLogoH) ? (pdfLogoH / pdfLogoW) : 1;
     const w = maxW;
-    const h = Math.min(24, maxW * ratio);
+    const h = Math.min(34, maxW * ratio);
     const x = (pageWidth - w) / 2;
     try { doc.addImage(pdfLogo, 'PNG', x, 10, w, h); } catch (e) { /* ignore malformed image */ }
     y = 10 + h + 6;
@@ -290,10 +290,10 @@ function drawPdfTable(doc, x0, y0, columns, rows, totalsRow, fontSize = 9) {
   return y;
 }
 
-function pdfHeader(doc, branding, title, subtitleLines = []) {
+function pdfHeader(doc, branding, title, subtitleLines = [], titleSize = 15) {
   let y = addLetterhead(doc, branding);
   doc.setFont(undefined, 'bold');
-  doc.setFontSize(15);
+  doc.setFontSize(titleSize);
   doc.setTextColor(20, 19, 17);
   doc.text(title, 14, y); y += 7;
   doc.setFont(undefined, 'normal');
@@ -526,9 +526,16 @@ export default function App() {
   };
 
   const loadBranding = async () => {
-    const [info, logo, logoPdf] = await Promise.all([
-      loadKey('brandingInfo', null), loadKey('brandingLogo', null), loadKey('brandingLogoPdf', null),
-    ]);
+    // Leitura "estrita": se der erro de leitura, NÃO considera que a logo não existe (e nunca grava vazio por cima).
+    const strict = async (key) => { const r = await storage.get(key); return r ? JSON.parse(r.value) : null; };
+    let info, logo, logoPdf;
+    try {
+      [info, logo, logoPdf] = await Promise.all([strict('brandingInfo'), strict('brandingLogo'), strict('brandingLogoPdf')]);
+    } catch (e1) {
+      try {
+        [info, logo, logoPdf] = await Promise.all([strict('brandingInfo'), strict('brandingLogo'), strict('brandingLogoPdf')]);
+      } catch (e2) { console.error(e2); return null; }
+    }
     if (info === null && logo === null && logoPdf === null) {
       // Primeira vez com o novo formato: migra o registro único antigo, separando cada logo.
       const legacy = await loadKey(STORAGE_KEYS.branding, null);
@@ -557,7 +564,7 @@ export default function App() {
       loadKey(STORAGE_KEYS.metas, []), loadKey(STORAGE_KEYS.notifications, []),
       loadKey(STORAGE_KEYS.productOptions, DEFAULT_PRODUCT_OPTIONS),
     ]);
-    setStores(s); setVendors(v); setRepresentantes(rep); setGerentes(ger); setProducts(p); setOrders(o); setAdminPin(pin); setBranding(br); setMetas(met); setNotifications(notif); setProductOptions({ ...DEFAULT_PRODUCT_OPTIONS, ...popts });
+    setStores(s); setVendors(v); setRepresentantes(rep); setGerentes(ger); setProducts(p); setOrders(o); setAdminPin(pin); if (br) setBranding(br); setMetas(met); setNotifications(notif); setProductOptions({ ...DEFAULT_PRODUCT_OPTIONS, ...popts });
     setRefreshing(false);
     return { s, v, rep, ger, p, o, pin, br, met, notif, popts };
   };
@@ -995,7 +1002,7 @@ export default function App() {
     let y = pdfHeader(doc, branding, `${titulo} nº ${order.numero || '—'} — ${order.storeName}`, [
       `Vendedor: ${order.vendorName}`,
       `Data: ${new Date(order.createdAt).toLocaleString('pt-BR')}`,
-    ]);
+    ], 10);
     doc.setFontSize(10);
     doc.text(`Cliente: ${order.cliente.nome}`, 14, y); y += 6;
     if (order.cliente.telefone) { doc.text(`Telefone: ${order.cliente.telefone}`, 14, y); y += 6; }
