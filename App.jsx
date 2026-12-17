@@ -616,12 +616,25 @@ export default function App() {
 
   useEffect(() => {
     if (window.jspdf) { setPdfLibReady(true); return; }
-    const script = document.createElement('script');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
-    script.async = true;
-    script.onload = () => setPdfLibReady(true);
-    script.onerror = () => setPdfLibReady(false);
-    document.head.appendChild(script);
+    // Tenta 3 endereços diferentes (se um site estiver fora do ar, usa o próximo) e repete se tudo falhar.
+    const urls = [
+      'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+      'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
+      'https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js',
+    ];
+    let cancelled = false;
+    const tryLoad = (i, round) => {
+      if (cancelled || window.jspdf) { if (window.jspdf) setPdfLibReady(true); return; }
+      if (i >= urls.length) { if (round < 3) setTimeout(() => tryLoad(0, round + 1), 4000); else setPdfLibReady(false); return; }
+      const script = document.createElement('script');
+      script.src = urls[i];
+      script.async = true;
+      script.onload = () => { if (window.jspdf) setPdfLibReady(true); else tryLoad(i + 1, round); };
+      script.onerror = () => { script.remove(); tryLoad(i + 1, round); };
+      document.head.appendChild(script);
+    };
+    tryLoad(0, 0);
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -1467,7 +1480,7 @@ function itemPriceText(i) { return `${currency(i.price)}/${itemUnitShort(i)}`; }
 
 // ---- Catálogo completo em PDF (gerado na hora com os produtos cadastrados; estilo editorial TSX) ----
 const __catalogData = { products: [], branding: {} };
-const CAT_C = { logo: [177, 176, 156], dark: [85, 84, 67], mid: [143, 142, 118], sup: [153, 152, 127], bg: [246, 246, 242], txt: [59, 59, 51], panel: [232, 232, 224], line: [214, 214, 202], white: [246, 246, 242] };
+const CAT_C = { logo: [177, 176, 156], dark: [85, 84, 67], mid: [108, 107, 86], sup: [118, 117, 95], bg: [246, 246, 242], txt: [59, 59, 51], panel: [232, 232, 224], line: [214, 214, 202], white: [246, 246, 242] };
 const CAT_ACCENTS = {
   cimenticio: 'cimentício', cimenticia: 'cimentícia', cimenticias: 'cimentícias', termico: 'térmico', pagina: 'página', unitario: 'unitário', antiderrapante: 'antiderrapante', travertino: 'travertino', cimenticios: 'cimentícios', ceramica: 'cerâmica', ceramicas: 'cerâmicas', ceramico: 'cerâmico', ceramicos: 'cerâmicos',
   atermico: 'atérmico', atermicos: 'atérmicos', marmore: 'mármore', marmores: 'mármores', ardosia: 'ardósia', sao: 'são', tome: 'tomé',
@@ -1543,7 +1556,8 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const fill = c => doc.setFillColor(c[0], c[1], c[2]);
   const ink = c => doc.setTextColor(c[0], c[1], c[2]);
   const stroke = c => doc.setDrawColor(c[0], c[1], c[2]);
-  const font = (f, s, size) => { doc.setFont(f, s); doc.setFontSize(size); };
+  // Tudo em negrito, para ler melhor.
+  const font = (f, s, size) => { doc.setFont(f, s === 'italic' ? 'bolditalic' : 'bold'); doc.setFontSize(size); };
   const sp = (s, x, y, cs = 0, align = 'left') => {
     const w = doc.getTextWidth(s) + cs * Math.max(s.length - 1, 0);
     const xx = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
@@ -1594,18 +1608,14 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const contactLine = `@tsxrevestimentos  ·  ${catSafe(branding?.companyPhone || '(85) 99639-7643')}`;
   const base = () => { fill(C.bg); doc.rect(0, 0, W, H, 'F'); fill(C.logo); doc.rect(0, 0, 7, H, 'F'); };
 
-  // ---- capa: foto no tamanho que a qualidade aguenta (sem esticar), logo e título ----
+  // ---- capa: logo e título centralizados na página, sem foto ----
   base();
-  const firstHero = cats.map(heroSrc).find(Boolean);
-  const CV_W = 120, CV_H = 140, cx0 = (W + 7) / 2;
-  let capaY = 30;
-  if (firstHero) {
-    const d = await prepImage(firstHero, CV_W / CV_H, 1000, 0);
-    stroke(C.logo); doc.setLineWidth(0.3); doc.rect(cx0 - CV_W / 2 + 2.5, capaY + 2.5, CV_W, CV_H, 'S');
-    if (d) { try { doc.addImage(d, 'JPEG', cx0 - CV_W / 2, capaY, CV_W, CV_H); } catch (e) { /* ignora */ } }
-    capaY += CV_H + 16;
-  } else { capaY = 80; }
-  const lh = drawLogo(cx0, capaY, 56);
+  const cx0 = (W + 7) / 2;
+  const logoW = 72;
+  const logoH = logoSrc ? Math.min(logoW * logoRatio, logoW * 0.6) : 10;
+  const blockH = logoH + 17 + 9 + 9;
+  const capaY = H / 2 - blockH / 2;
+  const lh = drawLogo(cx0, capaY, logoW);
   font('times', 'normal', 32); ink(C.dark); sp('Catálogo de Produtos', cx0, capaY + lh + 17, 0, 'center');
   const mes = new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
   font('helvetica', 'normal', 7.5); ink(C.sup); sp(catSafe(mes).toUpperCase(), cx0, capaY + lh + 26, 2, 'center');
@@ -1626,25 +1636,19 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   for (let ci = 0; ci < cats.length; ci++) {
     const c = cats[ci];
     const catName = catNiceName(c.raw);
-    // ---- abertura da categoria: página escura com foto emoldurada (sem esticar a imagem) ----
+    // ---- abertura da categoria: página escura, só com número, nome e quantidade ----
     doc.addPage();
     catPages.push(doc.internal.getNumberOfPages());
     fill(C.dark); doc.rect(0, 0, W, H, 'F');
-    const hs = heroSrc(c);
-    if (hs) {
-      const DV_W = 112, DV_H = 132, dx = RM - DV_W, dy = 38;
-      const d = await prepImage(hs, DV_W / DV_H, 1000, 0);
-      stroke(C.mid); doc.setLineWidth(0.3); doc.rect(dx - 2.5, dy + 2.5, DV_W, DV_H, 'S');
-      if (d) { try { doc.addImage(d, 'JPEG', dx, dy, DV_W, DV_H); } catch (e) { /* ignora */ } }
-    }
-    font('helvetica', 'normal', 8); ink(C.white); sp(String(ci + 1).padStart(2, '0'), LM, 205, 2.5);
-    stroke(C.white); doc.setLineWidth(0.4); doc.line(LM, 210, LM + 16, 210);
-    font('times', 'normal', 42); ink(C.white);
-    const tl = doc.splitTextToSize(catName, 150);
-    tl.slice(0, 3).forEach((ln, k) => doc.text(ln, LM, 228 + k * 17));
-    font('times', 'italic', 13); ink([225, 225, 214]);
+    fill(C.logo); doc.rect(0, 0, 7, H, 'F');
+    font('helvetica', 'normal', 9); ink(C.logo); sp(String(ci + 1).padStart(2, '0'), LM, 118, 3);
+    stroke(C.logo); doc.setLineWidth(0.6); doc.line(LM, 124, LM + 18, 124);
+    font('times', 'normal', 46); ink(C.white);
+    const tl = doc.splitTextToSize(catName, 160);
+    tl.slice(0, 3).forEach((ln, k) => doc.text(ln, LM, 146 + k * 19));
+    font('times', 'italic', 14); ink([225, 225, 214]);
     const n = c.items.length;
-    doc.text(`${n} ${n === 1 ? 'produto' : 'produtos'}`, LM, 228 + Math.min(tl.length, 3) * 17 + 2);
+    doc.text(`${n} ${n === 1 ? 'produto' : 'produtos'}`, LM, 146 + Math.min(tl.length, 3) * 19 + 2);
 
     // ---- produtos: 3 por página, foto alternando esquerda/direita ----
     const ROW0 = 32, PITCH = 84;
@@ -2658,6 +2662,11 @@ function AdminScreen({ stores, vendors, representantes, gerentes, products, orde
           <button className="icon-btn" onClick={logout} title="Sair"><LogOut size={18} /></button>
         </div>
       </header>
+      {(() => { const d = daysSinceFileBackup(); return (d === null || d >= 7) ? (
+        <div style={{ margin: '8px 12px 0', padding: '8px 12px', background: '#fff4d6', border: '1px solid #e8d59a', borderRadius: 6, fontSize: 13 }}>
+          {d === null ? 'Você ainda não baixou a cópia de segurança neste aparelho.' : `Faz ${d} dias que você não baixa a cópia de segurança.`}{' '}
+          <button type="button" onClick={() => setAdminTab('config')} style={linkBtnStyle}>Baixar agora (Config)</button>
+        </div>) : null; })()}
       {isCadastroTab && (
         <div className="tabs wrap">
           <button className={adminTab === 'produtos' ? 'tab active' : 'tab'} onClick={() => setAdminTab('produtos')}><Package size={14} /> Produtos</button>
@@ -2679,7 +2688,7 @@ function AdminScreen({ stores, vendors, representantes, gerentes, products, orde
         {adminTab === 'pedidos' && <OrdersListAdmin orders={orders} stores={stores} vendors={vendors} representantes={representantes} pdfLibReady={pdfLibReady} convertToPedido={convertToPedido} deleteOrder={deleteOrder} deleteOrders={deleteOrders} onOpenOrder={onOpenOrder} branding={branding} markCommissionPaid={markCommissionPaid} fixedStatus="pedido" />}
         {adminTab === 'orcamentos' && <OrdersListAdmin orders={orders} stores={stores} vendors={vendors} representantes={representantes} pdfLibReady={pdfLibReady} convertToPedido={convertToPedido} deleteOrder={deleteOrder} deleteOrders={deleteOrders} onOpenOrder={onOpenOrder} branding={branding} markCommissionPaid={markCommissionPaid} fixedStatus="orcamento" />}
         {adminTab === 'relatorios' && <RelatoriosAdmin orders={orders} stores={stores} vendors={vendors} representantes={representantes} products={products} pdfLibReady={pdfLibReady} branding={branding} />}
-        {adminTab === 'config' && <><ConfigAdmin adminPin={adminPin} updateAdminPin={updateAdminPin} branding={branding} updateBranding={updateBranding} /><BackupRestore onDone={refreshAll} /></>}
+        {adminTab === 'config' && <><ConfigAdmin adminPin={adminPin} updateAdminPin={updateAdminPin} branding={branding} updateBranding={updateBranding} /><BackupRestore onDone={refreshAll} /><FileBackup onDone={refreshAll} /></>}
       </div>
     </div>
   );
@@ -2917,6 +2926,84 @@ function BackupRestore({ onDone }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+// ---- Cópia de segurança em arquivo (fica com você, fora do banco de dados) ----
+const FILE_BACKUP_KEY = 'ultimaCopiaArquivo';
+function daysSinceFileBackup() {
+  try { const t = Number(localStorage.getItem(FILE_BACKUP_KEY) || 0); return t ? Math.floor((Date.now() - t) / 86400000) : null; } catch (e) { return null; }
+}
+function FileBackup({ onDone }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const fileRef = useRef(null);
+  const baixar = async () => {
+    setBusy(true); setMsg('Lendo todos os dados…');
+    try {
+      const docs = await storage.listByPrefix('');
+      const keep = docs.filter(d => !d.key.startsWith('backup:') && !d.key.startsWith('infoDoc:'));
+      const data = {};
+      keep.forEach(d => { data[d.key] = d.value; });
+      const nVend = (() => { try { return JSON.parse(data.vendors || '[]').length; } catch (e) { return 0; } })();
+      const nProd = Object.keys(data).filter(k => k.startsWith('product:')).length;
+      if (!nVend && !nProd) { setMsg('Não achei dados para guardar. Atualize a página e tente de novo.'); setBusy(false); return; }
+      const payload = JSON.stringify({ app: 'catalogo-tsx', versao: 1, data: new Date().toISOString(), docs: data });
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `copia-seguranca-tsx-${todayStr()}.json`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      try { localStorage.setItem(FILE_BACKUP_KEY, String(Date.now())); } catch (e) { /* ignora */ }
+      setMsg(`Cópia baixada: ${nVend} vendedor(es), ${nProd} produto(s) e todos os pedidos e cadastros. Guarde o arquivo no celular/computador (ou mande para o seu e-mail).`);
+      if (onDone) onDone();
+    } catch (e) { console.error(e); setMsg('Não foi possível gerar a cópia agora: ' + ((e && (e.code || e.message)) || 'erro')); }
+    setBusy(false);
+  };
+  const restaurar = async (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    ev.target.value = '';
+    if (!f) return;
+    setBusy(true); setMsg('Lendo o arquivo…');
+    try {
+      const txt = await f.text();
+      const obj = JSON.parse(txt);
+      if (!obj || obj.app !== 'catalogo-tsx' || !obj.docs) throw new Error('Esse arquivo não é uma cópia de segurança deste app.');
+      const docs = obj.docs;
+      const cnt = (k) => { try { return JSON.parse(docs[k] || '[]').length; } catch (e) { return 0; } };
+      const nProd = Object.keys(docs).filter(k => k.startsWith('product:')).length;
+      const resumo = `Vendedores: ${cnt('vendors')}\nLojas: ${cnt('stores')}\nRepresentantes: ${cnt('representantes')}\nGerentes: ${cnt('gerentes')}\nProdutos: ${nProd}\nPedidos/orçamentos: ${cnt('orders')}`;
+      const dt = obj.data ? new Date(obj.data).toLocaleString('pt-BR') : '?';
+      if (!window.confirm(`Restaurar a cópia feita em ${dt}?\n\n${resumo}\n\nIsso substitui os dados atuais por esses. Uma cópia do que está gravado agora fica guardada no app.`)) { setBusy(false); setMsg(''); return; }
+      const safeKeys = ['vendors', 'stores', 'representantes', 'gerentes', 'orders', 'productIndex'];
+      for (const k of safeKeys) {
+        try { const cur = await storage.get(k); if (cur && cur.value) await storage.set(`backup:${k}:antes-${Date.now()}`, cur.value); } catch (e) { /* segue */ }
+      }
+      let n = 0;
+      for (const [k, v] of Object.entries(docs)) {
+        if (k === 'productTombstones') continue;
+        await storage.set(k, v); n++;
+        if (n % 10 === 0) setMsg(`Restaurando… ${n}/${Object.keys(docs).length}`);
+      }
+      setMsg(`Pronto: ${n} registros restaurados. Feche e abra o app para ver os dados.`);
+      if (onDone) onDone();
+    } catch (e) { console.error(e); setMsg('Não foi possível restaurar: ' + ((e && e.message) || 'erro')); }
+    setBusy(false);
+  };
+  const dias = daysSinceFileBackup();
+  return (
+    <div className="admin-form" style={{ marginTop: 16 }}>
+      <h4 style={{ margin: '0 0 4px' }}>Cópia de segurança em arquivo</h4>
+      <p className="hint">Baixa um arquivo com tudo (vendedores, lojas, representantes, gerentes, produtos com fotos, pedidos e orçamentos). Faça isso toda semana e guarde fora do app. {dias === null ? 'Você ainda não baixou nenhuma neste aparelho.' : dias === 0 ? 'Última cópia neste aparelho: hoje.' : `Última cópia neste aparelho: há ${dias} dia(s).`}</p>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={baixar}>Baixar cópia de segurança</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => fileRef.current && fileRef.current.click()}>Restaurar de um arquivo</button>
+        <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={restaurar} />
+      </div>
+      {msg && <p className="hint" style={{ marginTop: 8, whiteSpace: 'pre-line' }}>{msg}</p>}
     </div>
   );
 }
