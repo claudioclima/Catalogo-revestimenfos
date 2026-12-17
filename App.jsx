@@ -429,6 +429,19 @@ const DEFAULT_CATEGORIAS = ['PEDRAS NATURAIS', 'TIJOLINHOS', 'SEIXOS', 'CUBAS', 
 const DEFAULT_PRODUCT_OPTIONS = { acabamentos: ['Natural', 'Etrusco', 'Ox'], cores: ['Branco', 'Cinza', 'Creme'], categorias: DEFAULT_CATEGORIAS };
 // Chave "solta" pra comparar categorias parecidas (ignora acento, maiúscula e plural simples): CUBA = CUBAS = Cubas.
 const catKey = (c) => (c || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim().split(/\s+/).map(w => (w.length > 3 ? w.replace(/S$/, '') : w)).join(' ');
+// Cópia de segurança diária: guarda o estado de ANTES da primeira alteração do dia, para poder restaurar.
+const todayStr = () => new Date().toISOString().slice(0, 10);
+async function backupOnce(key, raw) {
+  try {
+    if (!raw) return;
+    const bk = `backup:${key}:${todayStr()}`;
+    const ex = await storage.get(bk);
+    if (!ex) await storage.set(bk, raw);
+  } catch (e) { console.error('backup', e); }
+}
+const FAILED = Symbol('failed');
+const SAFE_LIST_KEYS = ['vendors', 'stores', 'representantes', 'gerentes'];
+
 const STORAGE_KEYS = { stores: 'stores', vendors: 'vendors', representantes: 'representantes', gerentes: 'gerentes', products: 'products', orders: 'orders', adminPin: 'adminPin', branding: 'branding', metas: 'metas', notifications: 'notifications', productOptions: 'productOptions' };
 
 // Guarda no aparelho quem está logado, pra não deslogar ao atualizar a página (puxar a tela pra baixo).
@@ -498,7 +511,9 @@ export default function App() {
   };
 
   const loadProducts = async () => {
-    const ids = await loadKey('productIndex', null);
+    let ids;
+    try { const r = await storage.get('productIndex'); ids = r ? JSON.parse(r.value) : null; }
+    catch (e) { console.error(e); return null; } // erro de leitura: mantém a lista que já está na tela
     if (ids === null) {
       // Primeira vez com o novo formato: migra os produtos que já existiam na gaveta única.
       const legacy = await loadKey(STORAGE_KEYS.products, []);
@@ -511,7 +526,10 @@ export default function App() {
       await storage.set('productIndex', JSON.stringify([])).catch(() => {});
       return [];
     }
-    const results = await Promise.all(ids.map(id => loadKey(`product:${id}`, null)));
+    let results;
+    try {
+      results = await Promise.all(ids.map(async id => { const r = await storage.get(`product:${id}`); return r ? JSON.parse(r.value) : null; }));
+    } catch (e) { console.error(e); return null; }
     const found = results.filter(p => p && !p.deleted);
     // A recuperação automática só roda se a lista de produtos estiver totalmente vazia (acidente grave).
     // Se faltar algum item, NÃO varre o banco: isso trazia de volta produtos já apagados.
@@ -558,15 +576,26 @@ export default function App() {
 
   const refreshAll = async () => {
     setRefreshing(true);
+    // Leitura estrita: se alguma leitura falhar, a tela mantém o que já tinha (nunca troca por lista vazia).
+    const ld = async (key, fallback) => {
+      for (let i = 0; i < 2; i++) {
+        try { const r = await storage.get(key); return r ? JSON.parse(r.value) : fallback; } catch (e) { console.error(e); }
+      }
+      return FAILED;
+    };
     const [s, v, rep, ger, p, o, pin, br, met, notif, popts] = await Promise.all([
-      loadKey(STORAGE_KEYS.stores, []), loadKey(STORAGE_KEYS.vendors, []), loadKey(STORAGE_KEYS.representantes, []), loadKey(STORAGE_KEYS.gerentes, []),
-      loadProducts(), loadKey(STORAGE_KEYS.orders, []), loadKey(STORAGE_KEYS.adminPin, '1234'), loadBranding(),
-      loadKey(STORAGE_KEYS.metas, []), loadKey(STORAGE_KEYS.notifications, []),
-      loadKey(STORAGE_KEYS.productOptions, DEFAULT_PRODUCT_OPTIONS),
+      ld(STORAGE_KEYS.stores, []), ld(STORAGE_KEYS.vendors, []), ld(STORAGE_KEYS.representantes, []), ld(STORAGE_KEYS.gerentes, []),
+      loadProducts(), ld(STORAGE_KEYS.orders, []), ld(STORAGE_KEYS.adminPin, '1234'), loadBranding(),
+      ld(STORAGE_KEYS.metas, []), ld(STORAGE_KEYS.notifications, []),
+      ld(STORAGE_KEYS.productOptions, DEFAULT_PRODUCT_OPTIONS),
     ]);
-    setStores(s); setVendors(v); setRepresentantes(rep); setGerentes(ger); setProducts(p); setOrders(o); setAdminPin(pin); if (br) setBranding(br); setMetas(met); setNotifications(notif); setProductOptions({ ...DEFAULT_PRODUCT_OPTIONS, ...popts });
+    const okv = (x) => x !== FAILED;
+    if (okv(s)) setStores(s); if (okv(v)) setVendors(v); if (okv(rep)) setRepresentantes(rep); if (okv(ger)) setGerentes(ger);
+    if (p) setProducts(p); if (okv(o)) setOrders(o); if (okv(pin)) setAdminPin(pin); if (br) setBranding(br);
+    if (okv(met)) setMetas(met); if (okv(notif)) setNotifications(notif); if (okv(popts)) setProductOptions({ ...DEFAULT_PRODUCT_OPTIONS, ...popts });
     setRefreshing(false);
-    return { s, v, rep, ger, p, o, pin, br, met, notif, popts };
+    const fix = (x, d) => (okv(x) ? x : d);
+    return { s: fix(s, []), v: fix(v, []), rep: fix(rep, []), ger: fix(ger, []), p: p || [], o: fix(o, []), pin: fix(pin, '1234'), br, met: fix(met, []), notif: fix(notif, []), popts: fix(popts, {}) };
   };
 
   useEffect(() => {
@@ -622,17 +651,25 @@ export default function App() {
 
   const mutate = async (key, updater, setter) => {
     let current;
+    let rawCurrent = null;
     let readOk = false;
     for (let attempt = 0; attempt < 2 && !readOk; attempt++) {
       try {
         const r = await storage.get(key);
         current = r ? JSON.parse(r.value) : [];
+        rawCurrent = r ? r.value : null;
         readOk = true;
       } catch (e) { console.error(e); }
     }
     // Se não conseguiu ler, NÃO grava (evita apagar os dados existentes por engano).
     if (!readOk) throw new Error('Não foi possível ler os dados agora. Tente novamente.');
     const next = updater(current);
+    // Trava: listas importantes não podem perder vários itens de uma vez só (proteção contra gravação errada).
+    if (SAFE_LIST_KEYS.includes(key) && Array.isArray(current) && Array.isArray(next) && next.length < current.length - 1) {
+      window.alert('Por segurança, essa alteração foi bloqueada: ela removeria vários cadastros de uma vez. Atualize a página e tente de novo.');
+      throw new Error('Alteração bloqueada por segurança.');
+    }
+    if (SAFE_LIST_KEYS.includes(key)) await backupOnce(key, rawCurrent);
     setter(next);
     try { await storage.set(key, JSON.stringify(next)); } catch (e) { console.error(e); }
     return next;
@@ -723,6 +760,7 @@ export default function App() {
     try {
       const idx = await loadProductIndexStrict();
       if (!idx.includes(product.id)) {
+        if (idx.length > 0) await backupOnce('productIndex', JSON.stringify(idx));
         await storage.set('productIndex', JSON.stringify([...idx, product.id]));
       }
     } catch (e) {
@@ -736,6 +774,7 @@ export default function App() {
   const deleteProductById = async (id) => {
     try {
       const idx = await loadProductIndexStrict();
+      if (idx.length > 0) await backupOnce('productIndex', JSON.stringify(idx));
       await storage.set('productIndex', JSON.stringify(idx.filter(x => x !== id)));
     } catch (e) {
       console.error('Não foi possível atualizar o índice de produtos com segurança, tente novamente:', e);
@@ -778,6 +817,7 @@ export default function App() {
     }
     const novo = { id: uid(), name: nm, storeId, commissionPercent: 0, pin, status: 'pendente', createdAt: new Date().toISOString() };
     const next = [...current, novo];
+    if (current.length > 0) await backupOnce(STORAGE_KEYS.vendors, JSON.stringify(current));
     try { await storage.set(STORAGE_KEYS.vendors, JSON.stringify(next)); }
     catch (e) { console.error(e); return { ok: false, error: 'Não foi possível gravar o cadastro. Motivo técnico: ' + ((e && (e.code || e.message)) || 'desconhecido') }; }
     // Confere no banco se o cadastro realmente entrou antes de avisar que foi enviado.
@@ -804,6 +844,7 @@ export default function App() {
     }
     const novo = { id: uid(), name: nm, storeId, pin, telefone: '', email: '', status: 'pendente', createdAt: new Date().toISOString() };
     const next = [...current, novo];
+    if (current.length > 0) await backupOnce(STORAGE_KEYS.gerentes, JSON.stringify(current));
     try { await storage.set(STORAGE_KEYS.gerentes, JSON.stringify(next)); }
     catch (e) { console.error(e); return { ok: false, error: 'Não foi possível gravar o cadastro. Motivo técnico: ' + ((e && (e.code || e.message)) || 'desconhecido') }; }
     try {
@@ -2319,7 +2360,7 @@ function AdminScreen({ stores, vendors, representantes, gerentes, products, orde
         {adminTab === 'pedidos' && <OrdersListAdmin orders={orders} stores={stores} vendors={vendors} representantes={representantes} pdfLibReady={pdfLibReady} convertToPedido={convertToPedido} deleteOrder={deleteOrder} deleteOrders={deleteOrders} onOpenOrder={onOpenOrder} branding={branding} markCommissionPaid={markCommissionPaid} fixedStatus="pedido" />}
         {adminTab === 'orcamentos' && <OrdersListAdmin orders={orders} stores={stores} vendors={vendors} representantes={representantes} pdfLibReady={pdfLibReady} convertToPedido={convertToPedido} deleteOrder={deleteOrder} deleteOrders={deleteOrders} onOpenOrder={onOpenOrder} branding={branding} markCommissionPaid={markCommissionPaid} fixedStatus="orcamento" />}
         {adminTab === 'relatorios' && <RelatoriosAdmin orders={orders} stores={stores} vendors={vendors} representantes={representantes} products={products} pdfLibReady={pdfLibReady} branding={branding} />}
-        {adminTab === 'config' && <ConfigAdmin adminPin={adminPin} updateAdminPin={updateAdminPin} branding={branding} updateBranding={updateBranding} />}
+        {adminTab === 'config' && <><ConfigAdmin adminPin={adminPin} updateAdminPin={updateAdminPin} branding={branding} updateBranding={updateBranding} /><BackupRestore onDone={refreshAll} /></>}
       </div>
     </div>
   );
@@ -2505,6 +2546,62 @@ function CategoryPicker({ value, onChange, options, onAddCategory }) {
   );
 }
 
+function BackupRestore({ onDone }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [list, setList] = useState(null);
+  const [msg, setMsg] = useState('');
+  const NOMES = { vendors: 'Vendedores', stores: 'Lojas', representantes: 'Representantes', gerentes: 'Gerentes', productIndex: 'Lista de produtos do catálogo' };
+  const scan = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const docs = await storage.listByPrefix('backup:');
+      const rows = docs.map(d => {
+        const [, key, ...rest] = d.key.split(':');
+        let n = null; try { const v = JSON.parse(d.value); n = Array.isArray(v) ? v.length : null; } catch {}
+        return { docKey: d.key, key, date: rest.join(':'), count: n, value: d.value };
+      }).filter(r => NOMES[r.key]).sort((a, b) => b.date.localeCompare(a.date));
+      setList(rows);
+    } catch (e) { console.error(e); setMsg('Não foi possível consultar as cópias agora.'); }
+    setBusy(false);
+  };
+  const restaurar = async (r) => {
+    if (!window.confirm(`Restaurar "${NOMES[r.key]}" para a cópia de ${r.date} (${r.count ?? '?'} item(ns))? O que está gravado agora será substituído (uma cópia dele fica guardada).`)) return;
+    setBusy(true);
+    try {
+      const cur = await storage.get(r.key);
+      if (cur && cur.value) await storage.set(`backup:${r.key}:antes-${Date.now()}`, cur.value);
+      await storage.set(r.key, r.value);
+      setMsg(`"${NOMES[r.key]}" restaurado.`);
+      await scan(); if (onDone) onDone();
+    } catch (e) { console.error(e); setMsg('Não foi possível restaurar agora: ' + ((e && (e.code || e.message)) || 'erro')); setBusy(false); }
+  };
+  return (
+    <div className="admin-form" style={{ marginTop: 16 }}>
+      <button className="btn-secondary" onClick={() => { const n = !open; setOpen(n); if (n && !list) scan(); }}>{open ? 'Fechar cópias de segurança' : 'Cópias de segurança (restaurar)'}</button>
+      {open && (
+        <div style={{ marginTop: 10 }}>
+          <p className="hint">Todo dia, antes da primeira alteração em vendedores, lojas, representantes, gerentes e na lista de produtos, o app guarda uma cópia. Se algo sumir, restaure aqui.</p>
+          {msg && <p className="hint">{msg}</p>}
+          {busy && <p className="hint">Consultando…</p>}
+          {list && list.length === 0 && <p className="hint">Ainda não há cópias. Elas começam a ser feitas a partir da próxima alteração.</p>}
+          <div className="admin-list">
+            {(list || []).map(r => (
+              <div key={r.docKey} className="admin-list-item" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <div className="admin-list-info" style={{ minWidth: 160 }}>
+                  <div>{NOMES[r.key]}</div>
+                  <div className="muted">Cópia de {r.date.replace('antes-', 'antes de restaurar · ')} · {r.count ?? '?'} item(ns)</div>
+                </div>
+                <button className="btn-secondary small" disabled={busy} onClick={() => restaurar(r)}>Restaurar</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ProductDbCheck({ onDone }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -2561,6 +2658,19 @@ function ProductDbCheck({ onDone }) {
       await scan(); if (onDone) onDone();
     } catch (e) { console.error(e); setMsg('Não foi possível incluir agora: ' + ((e && (e.code || e.message)) || 'erro')); setBusy(false); }
   };
+  const incluirTodos = async () => {
+    const fora = data.items.filter(i => !i.inIndex).map(i => i.id);
+    if (fora.length === 0) return;
+    if (!window.confirm(`Recolocar ${fora.length} produto(s) no catálogo?`)) return;
+    setBusy(true);
+    try {
+      const idx = await readIndex();
+      if (idx.length > 0) await backupOnce('productIndex', JSON.stringify(idx));
+      await storage.set('productIndex', JSON.stringify([...idx, ...fora.filter(id => !idx.includes(id))]));
+      setMsg(`${fora.length} produto(s) recolocado(s) no catálogo.`);
+      await scan(); if (onDone) onDone();
+    } catch (e) { console.error(e); setMsg('Não foi possível incluir agora: ' + ((e && (e.code || e.message)) || 'erro')); setBusy(false); }
+  };
   const limparFantasmas = async () => {
     setBusy(true);
     try {
@@ -2582,6 +2692,9 @@ function ProductDbCheck({ onDone }) {
           {data && (
             <>
               <p className="hint"><strong>{data.items.length}</strong> produto(s) gravado(s) no banco · <strong>{data.items.filter(i => i.inIndex).length}</strong> aparecendo no catálogo · <strong>{data.items.filter(i => !i.inIndex).length}</strong> fora do catálogo</p>
+              {data.items.some(i => !i.inIndex) && (
+                <button className="btn-primary small" disabled={busy} onClick={incluirTodos} style={{ marginBottom: 8 }}>Recolocar no catálogo todos os que estão fora ({data.items.filter(i => !i.inIndex).length})</button>
+              )}
               <input value={q} onChange={e => setQ(e.target.value)} placeholder="Pesquisar pelo nome (ex: atermico)" style={{ marginBottom: 8 }} />
               {Object.values(sel).some(Boolean) && (
                 <button className="btn-primary small" disabled={busy} onClick={apagarSelecionados} style={{ marginBottom: 8 }}>Apagar de vez os selecionados ({Object.values(sel).filter(Boolean).length})</button>
