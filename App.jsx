@@ -4019,8 +4019,8 @@ const STYLES = `
   --teal-dark: #3B3A34;
 }
 * { box-sizing: border-box; }
-html, body { overflow-x: hidden; max-width: 100vw; overscroll-behavior-y: contain; }
-.app-root { font-family: 'Inter', sans-serif; color: var(--ink); background: var(--bg); min-height: 100vh; overflow-x: hidden; max-width: 100vw; }
+html, body { overflow-x: clip; max-width: 100vw; }
+.app-root { font-family: 'Inter', sans-serif; color: var(--ink); background: var(--bg); min-height: 100vh; overflow-x: clip; max-width: 100vw; }
 h1, h2 { font-family: 'Fraunces', serif; margin: 0; letter-spacing: -0.01em; }
 .screen-center { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; background: #1B1A18; }
 .login-card { background: #1B1A18; border: 1px solid #33322E; border-radius: 4px; padding: 36px 32px; width: 100%; max-width: 380px; }
