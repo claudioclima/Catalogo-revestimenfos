@@ -465,6 +465,7 @@ function clearSession() { try { localStorage.removeItem(SESSION_KEY); localStora
 export default function App() {
   const [ready, setReady] = useState(false);
   const [pdfLibReady, setPdfLibReady] = useState(false);
+  // (o catálogo em PDF lê estes dados na hora do clique)
   const [refreshing, setRefreshing] = useState(false);
   const [stores, setStores] = useState([]);
   const [vendors, setVendors] = useState([]);
@@ -474,6 +475,7 @@ export default function App() {
   const [orders, setOrders] = useState([]);
   const [adminPin, setAdminPin] = useState('1234');
   const [branding, setBranding] = useState({ logo: '', logoW: 0, logoH: 0, logoPdf: '', logoPdfW: 0, logoPdfH: 0, companyName: '', footerText: '', companyPhone: '', companyEmail: '' });
+  __catalogData.branding = branding; __catalogData.products = products;
   const [metas, setMetas] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [productOptions, setProductOptions] = useState(DEFAULT_PRODUCT_OPTIONS);
@@ -1463,6 +1465,305 @@ function itemUnitShort(i) { return unitShort(i.unidade || guessUnit({ name: i.na
 function itemQtyText(i) { return `${fmtQty(i.qty)} ${itemUnitShort(i)}`; }
 function itemPriceText(i) { return `${currency(i.price)}/${itemUnitShort(i)}`; }
 
+// ---- Catálogo completo em PDF (gerado na hora com os produtos cadastrados; estilo editorial TSX) ----
+const __catalogData = { products: [], branding: {} };
+const CAT_C = { logo: [177, 176, 156], dark: [85, 84, 67], mid: [143, 142, 118], sup: [153, 152, 127], bg: [246, 246, 242], txt: [59, 59, 51], panel: [232, 232, 224], line: [214, 214, 202], white: [246, 246, 242] };
+const CAT_ACCENTS = {
+  cimenticio: 'cimentício', cimenticia: 'cimentícia', cimenticias: 'cimentícias', termico: 'térmico', pagina: 'página', unitario: 'unitário', antiderrapante: 'antiderrapante', travertino: 'travertino', cimenticios: 'cimentícios', ceramica: 'cerâmica', ceramicas: 'cerâmicas', ceramico: 'cerâmico', ceramicos: 'cerâmicos',
+  atermico: 'atérmico', atermicos: 'atérmicos', marmore: 'mármore', marmores: 'mármores', ardosia: 'ardósia', sao: 'são', tome: 'tomé',
+  goias: 'goiás', acabamento: 'acabamento', rustico: 'rústico', rusticos: 'rústicos', rustica: 'rústica', polido: 'polido', pedra: 'pedra',
+  mosaico: 'mosaico', decorativo: 'decorativo', hidraulico: 'hidráulico', calcario: 'calcário', calcareo: 'calcáreo', agua: 'água',
+  basalto: 'basalto', quartzito: 'quartzito', codigo: 'código', unico: 'único', ceramicas: 'cerâmicas', porcelanato: 'porcelanato',
+};
+function catSafe(s) {
+  return String(s == null ? '' : s).replace(/\u00a0/g, ' ').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"')
+    .replace(/[^\u0020-\u00ff\u2026\u2013\u2014]/g, '').replace(/\s+/g, ' ').trim();
+}
+function catNoAccent(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+function catMeasure(v) {
+  const t = catSafe(v);
+  if (!t) return '';
+  if (/\d\s*x\s*\d/i.test(t)) return t.toLowerCase().replace(/\s*x\s*/g, ' × ').replace(/(\d)\s*(cm|mm|m)\b/g, '$1 $2').replace(/(\d)(cm|mm|m)$/, '$1 $2');
+  return t;
+}
+function catNiceName(raw) {
+  const small = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'com', 'em', 'para', 'a', 'o']);
+  const exp = { 'tij.': 'Tijolinho', tij: 'Tijolinho', 'ciment.': 'Cimentício', ciment: 'Cimentício' };
+  return catSafe(raw).split(' ').map((w, i) => {
+    const lw = w.toLowerCase();
+    if (exp[lw]) return exp[lw];
+    if (/\d\s*x\s*\d/i.test(w) || /^\d+([.,]\d+)?(cm|mm|m)$/i.test(w)) return catMeasure(w).replace(/ /g, '\u00a0');
+    if (/\d/.test(w)) return w;
+    if (i > 0 && small.has(lw)) return lw;
+    const acc = CAT_ACCENTS[catNoAccent(lw)] || lw;
+    return acc.charAt(0).toUpperCase() + acc.slice(1);
+  }).join(' ');
+}
+function catFmtNum(n) { return Number(String(n).replace(',', '.')).toLocaleString('pt-BR', { maximumFractionDigits: 2 }); }
+function catSpecs(p) {
+  const out = [];
+  if (p.tamanho) { const m = catMeasure(p.tamanho); out.push(['MEDIDA', /[a-zA-Z]/.test(m) ? m : `${m} cm`]); }
+  if (p.acabamento) out.push(['ACABAMENTO', catSafe(p.acabamento)]);
+  if (p.cor) out.push(['COR', catSafe(p.cor)]);
+  if (p.peso && Number(String(p.peso).replace(',', '.'))) out.push(['PESO', `${catFmtNum(p.peso)} kg`]);
+  if (!p.caixaNaoSeAplica && p.qtdCaixa) out.push(['POR CAIXA', `${p.qtdCaixa} ${Number(p.qtdCaixa) === 1 ? 'peça' : 'peças'}`]);
+  if (p.qtdEmbalagem) out.push(['POR EMBALAGEM', `${p.qtdEmbalagem} ${Number(p.qtdEmbalagem) === 1 ? 'peça' : 'peças'}`]);
+  return out.slice(0, 4);
+}
+// Recorta a foto no formato do quadro (centralizada), reduz o tamanho e, se pedido, escurece (para as páginas de abertura).
+function catPrepImage(src, ratio, maxW = 700, darken = 0) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const iw = img.naturalWidth, ih = img.naturalHeight;
+        if (!iw || !ih) return resolve(null);
+        let sw = iw, sh = iw / ratio;
+        if (sh > ih) { sh = ih; sw = ih * ratio; }
+        const sx = (iw - sw) / 2, sy = (ih - sh) / 2;
+        const cw = Math.min(maxW, Math.round(sw)), ch = Math.max(1, Math.round(cw / ratio));
+        const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+        const ctx = cv.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+        if (darken > 0) { ctx.fillStyle = `rgba(42,41,32,${darken})`; ctx.fillRect(0, 0, cw, ch); }
+        resolve(cv.toDataURL('image/jpeg', 0.78));
+      } catch (e) { resolve(null); }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function buildCatalogPdf({ products, branding, withPrice, prepImage = catPrepImage, onProgress }) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, H = 297, LM = 24, RM = 198, CW = RM - LM;
+  const C = CAT_C;
+  const fill = c => doc.setFillColor(c[0], c[1], c[2]);
+  const ink = c => doc.setTextColor(c[0], c[1], c[2]);
+  const stroke = c => doc.setDrawColor(c[0], c[1], c[2]);
+  const font = (f, s, size) => { doc.setFont(f, s); doc.setFontSize(size); };
+  const sp = (s, x, y, cs = 0, align = 'left') => {
+    const w = doc.getTextWidth(s) + cs * Math.max(s.length - 1, 0);
+    const xx = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+    if (cs && doc.setCharSpace) { doc.setCharSpace(cs); doc.text(s, xx, y); doc.setCharSpace(0); } else doc.text(s, xx, y);
+  };
+  const clipTo = (s, maxW) => { let t = s; while (t.length > 1 && doc.getTextWidth(t) > maxW) t = t.slice(0, -1); return t === s ? s : t.trimEnd() + '…'; };
+
+  // ---- agrupar produtos por categoria (piscinas por último) ----
+  const isPiscina = (c) => /PISCINA/i.test(catNoAccent(c));
+  const ptSort = (a, b) => (a || '').localeCompare(b || '', 'pt-BR', { sensitivity: 'base' });
+  const groups = new Map();
+  products.filter(p => p.active !== false && p.name).forEach(p => {
+    const key = (p.category || 'Outros').trim().toUpperCase();
+    if (!groups.has(key)) groups.set(key, { raw: (p.category || 'Outros').trim(), items: [] });
+    groups.get(key).items.push(p);
+  });
+  const cats = [...groups.values()].sort((a, b) => (isPiscina(a.raw) - isPiscina(b.raw)) || ptSort(a.raw, b.raw));
+  cats.forEach(c => c.items.sort((a, b) => ptSort(a.name, b.name)));
+  const total = cats.reduce((n, c) => n + c.items.length, 0);
+  if (!total) throw new Error('Nenhum produto ativo para o catálogo.');
+
+  // ---- fotos: preparadas uma a uma (recorte + redução), com progresso ----
+  const PH_W = 94, PH_H = 62;
+  let done = 0;
+  const imgOf = new Map();
+  for (const c of cats) {
+    for (const p of c.items) {
+      if (p.photo) imgOf.set(p.id, await prepImage(p.photo, PH_W / PH_H, 560, 0));
+      done++; if (onProgress) onProgress(done, total);
+    }
+  }
+  const heroSrc = (c) => (c ? (c.items.find(p => p.photo) || {}).photo : null);
+
+  // ---- logo ----
+  const logoSrc = branding?.logoPdf || branding?.logo;
+  const logoW0 = branding?.logoPdf ? branding.logoPdfW : branding?.logoW;
+  const logoH0 = branding?.logoPdf ? branding.logoPdfH : branding?.logoH;
+  const logoRatio = (logoW0 && logoH0) ? logoH0 / logoW0 : 0.27;
+  const drawLogo = (cx, y, w) => {
+    if (logoSrc) {
+      const h = Math.min(w * logoRatio, w * 0.6);
+      try { doc.addImage(logoSrc, 'PNG', cx - w / 2, y, w, h); } catch (e) { /* ignora imagem inválida */ }
+      return h;
+    }
+    font('times', 'normal', 22); ink(C.dark); sp(catSafe(branding?.companyName || 'TSX Revestimentos'), cx, y + 8, 0, 'center');
+    return 10;
+  };
+  const contactLine = `@tsxrevestimentos  ·  ${catSafe(branding?.companyPhone || '(85) 99639-7643')}`;
+  const base = () => { fill(C.bg); doc.rect(0, 0, W, H, 'F'); fill(C.logo); doc.rect(0, 0, 7, H, 'F'); };
+
+  // ---- capa ----
+  const firstHero = cats.map(heroSrc).find(Boolean);
+  const heroH = 200;
+  if (firstHero) {
+    const d = await prepImage(firstHero, W / heroH, 900, 0.12);
+    fill(C.dark); doc.rect(0, 0, W, heroH, 'F');
+    if (d) { try { doc.addImage(d, 'JPEG', 0, 0, W, heroH); } catch (e) { /* ignora */ } }
+    fill(C.bg); doc.rect(0, heroH, W, H - heroH, 'F');
+  } else {
+    fill(C.bg); doc.rect(0, 0, W, H, 'F');
+  }
+  fill(C.logo); doc.rect(0, 0, 7, H, 'F');
+  const lh = drawLogo(W / 2 + 3.5, heroH + 14, 62);
+  font('times', 'normal', 34); ink(C.dark); sp('Catálogo de Produtos', W / 2 + 3.5, heroH + 14 + lh + 17, 0, 'center');
+  const mes = new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  font('helvetica', 'normal', 7.5); ink(C.sup); sp(catSafe(mes).toUpperCase(), W / 2 + 3.5, heroH + 14 + lh + 26, 2, 'center');
+  stroke(C.logo); doc.setLineWidth(0.3); doc.line(W / 2 - 14 + 3.5, H - 20, W / 2 + 14 + 3.5, H - 20);
+  font('helvetica', 'normal', 7); ink(C.mid); sp(contactLine, W / 2 + 3.5, H - 13, 1.4, 'center');
+
+  // ---- página do índice (reservada; preenchida no final, quando já sabemos os números das páginas) ----
+  doc.addPage();
+  const indexPage = doc.internal.getNumberOfPages();
+  const footerPages = [indexPage];
+  const catPages = [];
+
+  const pageHeader = (label) => {
+    font('helvetica', 'normal', 6.8); ink(C.mid); sp(label, LM, 17, 1.8);
+    stroke(C.line); doc.setLineWidth(0.3); doc.line(LM, 21, RM, 21);
+  };
+
+  for (let ci = 0; ci < cats.length; ci++) {
+    const c = cats[ci];
+    const catName = catNiceName(c.raw);
+    // ---- abertura da categoria: foto em tela cheia escurecida ----
+    doc.addPage();
+    catPages.push(doc.internal.getNumberOfPages());
+    fill(C.dark); doc.rect(0, 0, W, H, 'F');
+    const hs = heroSrc(c);
+    if (hs) {
+      const d = await prepImage(hs, W / H, 800, 0.42);
+      if (d) { try { doc.addImage(d, 'JPEG', 0, 0, W, H); } catch (e) { /* ignora */ } }
+    }
+    font('helvetica', 'normal', 8); ink(C.white); sp(String(ci + 1).padStart(2, '0'), LM, 205, 2.5);
+    stroke(C.white); doc.setLineWidth(0.4); doc.line(LM, 210, LM + 16, 210);
+    font('times', 'normal', 42); ink(C.white);
+    const tl = doc.splitTextToSize(catName, 150);
+    tl.slice(0, 3).forEach((ln, k) => doc.text(ln, LM, 228 + k * 17));
+    font('times', 'italic', 13); ink([225, 225, 214]);
+    const n = c.items.length;
+    doc.text(`${n} ${n === 1 ? 'produto' : 'produtos'}`, LM, 228 + Math.min(tl.length, 3) * 17 + 2);
+
+    // ---- produtos: 3 por página, foto alternando esquerda/direita ----
+    const ROW0 = 32, PITCH = 84;
+    for (let i = 0; i < c.items.length; i++) {
+      const slot = i % 3;
+      if (slot === 0) {
+        doc.addPage(); base(); footerPages.push(doc.internal.getNumberOfPages());
+        pageHeader(catName.toUpperCase());
+      }
+      const p = c.items[i];
+      const y = ROW0 + slot * PITCH;
+      const left = (i % 2 === 0);
+      const px = left ? LM : RM - PH_W;
+      const tx = left ? LM + PH_W + 12 : LM;
+      const tw = CW - PH_W - 12;
+      // moldura deslocada (efeito editorial)
+      stroke(C.logo); doc.setLineWidth(0.3);
+      doc.rect(px + (left ? 2.2 : -2.2), y + 2.2, PH_W, PH_H, 'S');
+      const d = imgOf.get(p.id);
+      if (d) {
+        try { doc.addImage(d, 'JPEG', px, y, PH_W, PH_H); } catch (e) { fill(C.panel); doc.rect(px, y, PH_W, PH_H, 'F'); }
+      } else {
+        fill(C.panel); doc.rect(px, y, PH_W, PH_H, 'F');
+        font('helvetica', 'normal', 6.5); ink(C.sup); sp('IMAGEM EM BREVE', px + PH_W / 2, y + PH_H / 2 + 1, 2, 'center');
+      }
+      // texto
+      font('helvetica', 'normal', 6.3); ink(C.mid); sp(catName.toUpperCase(), tx, y + 5, 1.8);
+      font('times', 'normal', 17); ink(C.dark);
+      const nl = doc.splitTextToSize(catNiceName(p.name), tw).slice(0, 2);
+      nl.forEach((ln, k) => doc.text(ln, tx, y + 13 + k * 7));
+      const ry = y + 13 + (nl.length - 1) * 7 + 4.5;
+      stroke(C.logo); doc.setLineWidth(0.5); doc.line(tx, ry, tx + 12, ry);
+      const specs = catSpecs(p);
+      let sy = ry + 7;
+      specs.forEach(([lab, val]) => {
+        font('helvetica', 'normal', 5.8); ink(C.sup); sp(lab, tx, sy, 1.3);
+        font('helvetica', 'normal', 8.4); ink(C.txt);
+        const v = clipTo(val, tw - 30);
+        doc.text(v, tx + tw, sy, { align: 'right' });
+        stroke(C.line); doc.setLineWidth(0.2); doc.line(tx, sy + 2, tx + tw, sy + 2);
+        sy += 6.6;
+      });
+      if (withPrice && Number(p.price) > 0) {
+        const un = unitShort(productUnit(p));
+        const pr = currency(p.price).replace(/\u00a0/g, ' ');
+        const py = y + PH_H - 1;
+        font('times', 'normal', 17); ink(C.dark); doc.text(pr, tx, py);
+        const pw = doc.getTextWidth(pr);
+        if (un) { font('times', 'italic', 10); ink(C.mid); doc.text(`/ ${un}`, tx + pw + 1.8, py); }
+      }
+    }
+  }
+
+  // ---- índice ----
+  doc.setPage(indexPage); base();
+  font('times', 'normal', 34); ink(C.dark); doc.text('Índice', LM, 40);
+  stroke(C.logo); doc.setLineWidth(0.5); doc.line(LM, 46, LM + 14, 46);
+  let iy = 66;
+  cats.forEach((c, ci) => {
+    font('helvetica', 'normal', 7.5); ink(C.sup); sp(String(ci + 1).padStart(2, '0'), LM, iy, 2);
+    font('times', 'normal', 17); ink(C.dark); doc.text(clipTo(catNiceName(c.raw), 110), LM + 14, iy + 0.5);
+    font('times', 'italic', 10.5); ink(C.mid); doc.text(`${c.items.length} ${c.items.length === 1 ? 'produto' : 'produtos'}`, RM - 18, iy + 0.5, { align: 'right' });
+    font('helvetica', 'normal', 8.5); ink(C.txt); doc.text(String(catPages[ci]), RM, iy + 0.5, { align: 'right' });
+    stroke(C.line); doc.setLineWidth(0.2); doc.line(LM, iy + 4, RM, iy + 4);
+    iy += 13;
+  });
+  font('helvetica', 'normal', 7); ink(C.mid); sp(contactLine, LM, 262, 1.4);
+  if (withPrice) { font('times', 'italic', 9.5); ink(C.mid); doc.text('Valores sujeitos a alteração sem aviso prévio.', LM, 269); }
+
+  // ---- rodapé das páginas de conteúdo ----
+  footerPages.forEach(pg => {
+    doc.setPage(pg);
+    stroke(C.line); doc.setLineWidth(0.3); doc.line(LM, 284, RM, 284);
+    if (branding?.footerText) { font('times', 'italic', 9); ink(C.mid); doc.text(clipTo(catSafe(branding.footerText), 120), LM, 290); }
+    font('helvetica', 'normal', 6.3); ink(C.sup); sp(`TSX REVESTIMENTOS  ·  ${pg}`, RM, 290, 1.4, 'right');
+  });
+  doc.setPage(1);
+  return doc;
+}
+
+function CatalogDownloadItems({ variant = 'menu', onDone }) {
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState('');
+  const run = async (withPrice) => {
+    if (busy) return;
+    if (!window.jspdf) { window.alert('O gerador de PDF ainda está carregando (precisa de internet). Aguarde alguns segundos e tente de novo.'); return; }
+    const { products, branding } = __catalogData;
+    if (!products || products.filter(p => p.active !== false).length === 0) { window.alert('Não há produtos no catálogo para gerar o PDF.'); return; }
+    setBusy(withPrice ? 'com' : 'sem'); setMsg('Preparando… 0%');
+    try {
+      const doc = await buildCatalogPdf({
+        products, branding, withPrice,
+        onProgress: (d, t) => setMsg(`Preparando fotos… ${Math.round((d / t) * 100)}%`),
+      });
+      doc.save(withPrice ? 'catalogo-tsx-com-precos.pdf' : 'catalogo-tsx-sem-precos.pdf');
+      if (onDone) onDone();
+    } catch (e) {
+      console.error(e);
+      window.alert('Não foi possível gerar o catálogo agora. ' + (e && e.message ? e.message : ''));
+    }
+    setBusy(''); setMsg('');
+  };
+  const label = (withPrice) => (busy === (withPrice ? 'com' : 'sem') ? msg : (withPrice ? 'Catálogo completo (com preços)' : 'Catálogo (sem preços)'));
+  if (variant === 'card') {
+    return (
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+        <button type="button" className="btn-secondary" disabled={!!busy} onClick={() => run(true)}><Printer size={16} /> {label(true)}</button>
+        <button type="button" className="btn-secondary" disabled={!!busy} onClick={() => run(false)}><Printer size={16} /> {label(false)}</button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <button className="menu-item" disabled={!!busy} onClick={() => run(true)}><FileText size={15} /> {label(true)}</button>
+      <button className="menu-item" disabled={!!busy} onClick={() => run(false)}><FileText size={15} /> {label(false)}</button>
+    </>
+  );
+}
+
+
 function isCimenticio(category) {
   const norm = (category || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
   return norm.includes('CIMENT');
@@ -1525,6 +1826,7 @@ function CatalogScreen({ currentVendor, stores, products, activeCategory, setAct
                 {infoDocsError && <p className="hint" style={{ padding: 10 }}>Não foi possível carregar agora. Tente de novo.</p>}
                 {!infoDocsError && infoDocs === null && <p className="hint" style={{ padding: 10 }}>Carregando…</p>}
                 {!infoDocsError && infoDocs && infoDocs.length === 0 && <p className="hint" style={{ padding: 10 }}>Nenhum documento cadastrado ainda.</p>}
+                <CatalogDownloadItems />
                 {!infoDocsError && infoDocs && infoDocs.map(d => (
                   <button key={d.id} className="menu-item" disabled={downloadingDocId === d.id} onClick={() => openDoc(d)}><FileText size={15} /> {downloadingDocId === d.id ? 'Baixando…' : d.name}</button>
                 ))}
@@ -1932,6 +2234,7 @@ function InfoDocsButton() {
           {err && <p className="hint" style={{ padding: 10 }}>Não foi possível carregar agora. Tente de novo.</p>}
           {!err && docs === null && <p className="hint" style={{ padding: 10 }}>Carregando…</p>}
           {!err && docs && docs.length === 0 && <p className="hint" style={{ padding: 10 }}>Nenhum documento cadastrado ainda.</p>}
+          <CatalogDownloadItems />
           {!err && docs && docs.map(d => (
             <button key={d.id} className="menu-item" disabled={downloadingId === d.id} onClick={() => openDoc(d)}><FileText size={15} /> {downloadingId === d.id ? 'Baixando…' : d.name}</button>
           ))}
@@ -2896,6 +3199,11 @@ function ProductsAdmin({ products, saveProduct, deleteProductById, productOption
           {bulkMsg && <p className="hint">{bulkMsg}</p>}
         </div>
       )}
+      <div className="admin-form" style={{ marginBottom: 16 }}>
+        <h4 style={{ margin: '0 0 4px' }}>Catálogo de produtos em PDF</h4>
+        <p className="hint">Gera na hora um catálogo bonito com todos os produtos ativos e as fotos cadastradas. Vendedores, representantes e gerentes também baixam pelo ícone de pasta.</p>
+        <CatalogDownloadItems variant="card" />
+      </div>
       <ProductDbCheck onDone={refreshAll} />
       <div className="admin-list">
         {visibleProducts.map(p => (
