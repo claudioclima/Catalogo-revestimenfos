@@ -1527,7 +1527,7 @@ function catPrepImage(src, ratio, maxW = 700, darken = 0) {
         ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
         ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
         if (darken > 0) { ctx.fillStyle = `rgba(42,41,32,${darken})`; ctx.fillRect(0, 0, cw, ch); }
-        resolve(cv.toDataURL('image/jpeg', 0.78));
+        resolve(cv.toDataURL('image/jpeg', 0.9));
       } catch (e) { resolve(null); }
     };
     img.onerror = () => resolve(null);
@@ -1571,7 +1571,7 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const imgOf = new Map();
   for (const c of cats) {
     for (const p of c.items) {
-      if (p.photo) imgOf.set(p.id, await prepImage(p.photo, PH_W / PH_H, 560, 0));
+      if (p.photo) imgOf.set(p.id, await prepImage(p.photo, PH_W / PH_H, 1000, 0));
       done++; if (onProgress) onProgress(done, total);
     }
   }
@@ -1594,24 +1594,23 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const contactLine = `@tsxrevestimentos  ·  ${catSafe(branding?.companyPhone || '(85) 99639-7643')}`;
   const base = () => { fill(C.bg); doc.rect(0, 0, W, H, 'F'); fill(C.logo); doc.rect(0, 0, 7, H, 'F'); };
 
-  // ---- capa ----
+  // ---- capa: foto no tamanho que a qualidade aguenta (sem esticar), logo e título ----
+  base();
   const firstHero = cats.map(heroSrc).find(Boolean);
-  const heroH = 200;
+  const CV_W = 120, CV_H = 140, cx0 = (W + 7) / 2;
+  let capaY = 30;
   if (firstHero) {
-    const d = await prepImage(firstHero, W / heroH, 900, 0.12);
-    fill(C.dark); doc.rect(0, 0, W, heroH, 'F');
-    if (d) { try { doc.addImage(d, 'JPEG', 0, 0, W, heroH); } catch (e) { /* ignora */ } }
-    fill(C.bg); doc.rect(0, heroH, W, H - heroH, 'F');
-  } else {
-    fill(C.bg); doc.rect(0, 0, W, H, 'F');
-  }
-  fill(C.logo); doc.rect(0, 0, 7, H, 'F');
-  const lh = drawLogo(W / 2 + 3.5, heroH + 14, 62);
-  font('times', 'normal', 34); ink(C.dark); sp('Catálogo de Produtos', W / 2 + 3.5, heroH + 14 + lh + 17, 0, 'center');
+    const d = await prepImage(firstHero, CV_W / CV_H, 1000, 0);
+    stroke(C.logo); doc.setLineWidth(0.3); doc.rect(cx0 - CV_W / 2 + 2.5, capaY + 2.5, CV_W, CV_H, 'S');
+    if (d) { try { doc.addImage(d, 'JPEG', cx0 - CV_W / 2, capaY, CV_W, CV_H); } catch (e) { /* ignora */ } }
+    capaY += CV_H + 16;
+  } else { capaY = 80; }
+  const lh = drawLogo(cx0, capaY, 56);
+  font('times', 'normal', 32); ink(C.dark); sp('Catálogo de Produtos', cx0, capaY + lh + 17, 0, 'center');
   const mes = new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-  font('helvetica', 'normal', 7.5); ink(C.sup); sp(catSafe(mes).toUpperCase(), W / 2 + 3.5, heroH + 14 + lh + 26, 2, 'center');
-  stroke(C.logo); doc.setLineWidth(0.3); doc.line(W / 2 - 14 + 3.5, H - 20, W / 2 + 14 + 3.5, H - 20);
-  font('helvetica', 'normal', 7); ink(C.mid); sp(contactLine, W / 2 + 3.5, H - 13, 1.4, 'center');
+  font('helvetica', 'normal', 7.5); ink(C.sup); sp(catSafe(mes).toUpperCase(), cx0, capaY + lh + 26, 2, 'center');
+  stroke(C.logo); doc.setLineWidth(0.3); doc.line(cx0 - 14, H - 20, cx0 + 14, H - 20);
+  font('helvetica', 'normal', 7); ink(C.mid); sp(contactLine, cx0, H - 13, 1.4, 'center');
 
   // ---- página do índice (reservada; preenchida no final, quando já sabemos os números das páginas) ----
   doc.addPage();
@@ -1627,14 +1626,16 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   for (let ci = 0; ci < cats.length; ci++) {
     const c = cats[ci];
     const catName = catNiceName(c.raw);
-    // ---- abertura da categoria: foto em tela cheia escurecida ----
+    // ---- abertura da categoria: página escura com foto emoldurada (sem esticar a imagem) ----
     doc.addPage();
     catPages.push(doc.internal.getNumberOfPages());
     fill(C.dark); doc.rect(0, 0, W, H, 'F');
     const hs = heroSrc(c);
     if (hs) {
-      const d = await prepImage(hs, W / H, 800, 0.42);
-      if (d) { try { doc.addImage(d, 'JPEG', 0, 0, W, H); } catch (e) { /* ignora */ } }
+      const DV_W = 112, DV_H = 132, dx = RM - DV_W, dy = 38;
+      const d = await prepImage(hs, DV_W / DV_H, 1000, 0);
+      stroke(C.mid); doc.setLineWidth(0.3); doc.rect(dx - 2.5, dy + 2.5, DV_W, DV_H, 'S');
+      if (d) { try { doc.addImage(d, 'JPEG', dx, dy, DV_W, DV_H); } catch (e) { /* ignora */ } }
     }
     font('helvetica', 'normal', 8); ink(C.white); sp(String(ci + 1).padStart(2, '0'), LM, 205, 2.5);
     stroke(C.white); doc.setLineWidth(0.4); doc.line(LM, 210, LM + 16, 210);
