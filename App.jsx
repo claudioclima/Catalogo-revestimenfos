@@ -1562,7 +1562,7 @@ function CatalogScreen({ currentVendor, stores, products, activeCategory, setAct
           {filtered.map(p => (
             <div key={p.id} className="product-card">
               <div className="product-photo">
-                {p.photo ? <img src={p.photo} alt={p.name} /> : <div className="photo-placeholder"><Package size={22} /></div>}
+                {p.photo ? <img src={p.photo} alt={p.name} loading="lazy" decoding="async" /> : <div className="photo-placeholder"><Package size={22} /></div>}
               </div>
               <div className="product-info">
                 <div className="product-name">{p.name}</div>
@@ -2901,7 +2901,7 @@ function ProductsAdmin({ products, saveProduct, deleteProductById, productOption
         {visibleProducts.map(p => (
           <div key={p.id} className="admin-list-item">
             <input type="checkbox" checked={!!selected[p.id]} onChange={() => toggleOne(p.id)} style={{ marginRight: 8, flexShrink: 0 }} />
-            <div className="admin-list-photo">{p.photo ? <img src={p.photo} alt="" /> : <Package size={16} />}</div>
+            <div className="admin-list-photo">{p.photo ? <img src={p.photo} alt="" loading="lazy" decoding="async" /> : <Package size={16} />}</div>
             <div className="admin-list-info">
               <div>{p.name}</div>
               <div className="muted">{p.category} · {currency(p.price)} / {unitShort(productUnit(p))}</div>
