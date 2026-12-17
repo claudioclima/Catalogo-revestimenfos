@@ -440,6 +440,18 @@ async function backupOnce(key, raw) {
   } catch (e) { console.error('backup', e); }
 }
 const FAILED = Symbol('failed');
+// "Lista de apagados": ids de produtos apagados de vez. Qualquer versão nova do app esconde esses ids,
+// mesmo que uma cópia antiga do app recrie o produto por engano.
+async function readTombstones() {
+  const r = await storage.get('productTombstones');
+  const v = r ? JSON.parse(r.value) : [];
+  return Array.isArray(v) ? v : [];
+}
+async function addTombstones(ids) {
+  const cur = await readTombstones();
+  const set = new Set(cur); ids.forEach(i => set.add(i));
+  await storage.set('productTombstones', JSON.stringify([...set]));
+}
 const SAFE_LIST_KEYS = ['vendors', 'stores', 'representantes', 'gerentes'];
 
 const STORAGE_KEYS = { stores: 'stores', vendors: 'vendors', representantes: 'representantes', gerentes: 'gerentes', products: 'products', orders: 'orders', adminPin: 'adminPin', branding: 'branding', metas: 'metas', notifications: 'notifications', productOptions: 'productOptions' };
@@ -530,11 +542,13 @@ export default function App() {
     try {
       results = await Promise.all(ids.map(async id => { const r = await storage.get(`product:${id}`); return r ? JSON.parse(r.value) : null; }));
     } catch (e) { console.error(e); return null; }
-    const found = results.filter(p => p && !p.deleted);
+    let tomb;
+    try { tomb = new Set(await readTombstones()); } catch (e) { console.error(e); return null; }
+    const found = results.filter(p => p && !p.deleted && !tomb.has(p.id));
     // A recuperação automática só roda se a lista de produtos estiver totalmente vazia (acidente grave).
     // Se faltar algum item, NÃO varre o banco: isso trazia de volta produtos já apagados.
     if (ids.length === 0 && found.length === 0) {
-      const recovered = await recoverOrphanProducts();
+      const recovered = (await recoverOrphanProducts()).filter(p => !tomb.has(p.id));
       if (recovered.length > 0) {
         await storage.set('productIndex', JSON.stringify(recovered.map(p => p.id))).catch(() => {});
         return recovered;
@@ -779,6 +793,7 @@ export default function App() {
     } catch (e) {
       console.error('Não foi possível atualizar o índice de produtos com segurança, tente novamente:', e);
     }
+    try { await addTombstones([id]); } catch (e) { console.error(e); }
     // Apaga também o cadastro do produto, para a recuperação automática não trazer ele de volta.
     try {
       if (storage.remove) await storage.remove(`product:${id}`);
@@ -2353,7 +2368,7 @@ function AdminScreen({ stores, vendors, representantes, gerentes, products, orde
       <div className="admin-body">
         {adminTab === 'produtos' && <ProductsAdmin products={products} saveProduct={saveProduct} deleteProductById={deleteProductById} productOptions={productOptions} addProductOption={addProductOption} categoryApi={categoryApi} refreshAll={refreshAll} />}
         {adminTab === 'lojas' && <StoresAdmin stores={stores} updateStores={updateStores} vendors={vendors} representantes={representantes} />}
-        {adminTab === 'vendedores' && <VendorsAdmin vendors={vendors} stores={stores} updateVendors={updateVendors} />}
+        {adminTab === 'vendedores' && <VendorsAdmin vendors={vendors} stores={stores} updateVendors={updateVendors} orders={orders} />}
         {adminTab === 'representantes' && <RepresentantesAdmin representantes={representantes} stores={stores} updateRepresentantes={updateRepresentantes} />}
         {adminTab === 'gerentes' && <GerentesAdmin gerentes={gerentes} stores={stores} updateGerentes={updateGerentes} />}
         {adminTab === 'metas' && <MetasAdmin metas={metas} stores={stores} vendors={vendors} updateMetas={updateMetas} />}
@@ -2615,8 +2630,11 @@ function ProductDbCheck({ onDone }) {
     try {
       const idx = await readIndex();
       const docs = await storage.listByPrefix('product:');
+      const tomb = new Set(await readTombstones());
       const rows = docs.map(d => { let p = null; try { p = JSON.parse(d.value); } catch {} return { id: d.key.replace('product:', ''), p }; });
-      const items = rows.filter(r => r.p && !r.p.deleted).map(r => ({ id: r.id, name: r.p.name || '(sem nome)', category: r.p.category || '', tamanho: r.p.tamanho || '', inIndex: idx.includes(r.id) }));
+      // Restos de produtos já apagados (recriados por alguma cópia antiga do app): remove de vez.
+      for (const r of rows) { if (tomb.has(r.id) && r.p && !r.p.deleted) { try { await storage.remove(`product:${r.id}`); } catch {} } }
+      const items = rows.filter(r => r.p && !r.p.deleted && !tomb.has(r.id)).map(r => ({ id: r.id, name: r.p.name || '(sem nome)', category: r.p.category || '', tamanho: r.p.tamanho || '', inIndex: idx.includes(r.id) }));
       const missing = idx.filter(id => !items.some(i => i.id === id));
       items.sort((a, b) => a.name.localeCompare(b.name));
       setData({ items, missing, idxLen: idx.length });
@@ -2629,6 +2647,7 @@ function ProductDbCheck({ onDone }) {
     try {
       const idx = await readIndex();
       await storage.set('productIndex', JSON.stringify(idx.filter(x => x !== it.id)));
+      try { await addTombstones([it.id]); } catch (e) { console.error(e); }
       try { await storage.remove(`product:${it.id}`); } catch { await storage.set(`product:${it.id}`, JSON.stringify({ id: it.id, deleted: true })); }
       setMsg(`"${it.name}" apagado.`);
       await scan(); if (onDone) onDone();
@@ -2642,6 +2661,7 @@ function ProductDbCheck({ onDone }) {
     try {
       const idx = await readIndex();
       await storage.set('productIndex', JSON.stringify(idx.filter(x => !ids.includes(x))));
+      try { await addTombstones(ids); } catch (e) { console.error(e); }
       for (const id of ids) {
         try { await storage.remove(`product:${id}`); } catch { await storage.set(`product:${id}`, JSON.stringify({ id, deleted: true })); }
       }
@@ -2980,7 +3000,7 @@ function StoresAdmin({ stores, updateStores, vendors, representantes }) {
   );
 }
 
-function VendorsAdmin({ vendors, stores, updateVendors }) {
+function VendorsAdmin({ vendors, stores, updateVendors, orders = [] }) {
   const empty = { id: null, name: '', storeId: '', commissionPercent: '', pin: '' };
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState(null);
@@ -2993,6 +3013,23 @@ function VendorsAdmin({ vendors, stores, updateVendors }) {
   const edit = (v) => { setForm({ ...v, commissionPercent: String(v.commissionPercent) }); setEditingId(v.id); };
   const remove = (id) => updateVendors(current => current.filter(v => v.id !== id));
   const pendentes = vendors.filter(v => v.status === 'pendente');
+  // Recuperação: vendedores que já fizeram orçamentos/pedidos e não estão mais cadastrados.
+  const recuperaveis = (() => {
+    const have = new Set(vendors.map(v => v.id));
+    const haveKey = new Set(vendors.map(v => `${v.storeId}|${(v.name || '').trim().toLowerCase()}`));
+    const map = new Map();
+    [...orders].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)).forEach(o => {
+      if (!o.vendorId || !o.vendorName || have.has(o.vendorId)) return;
+      if (haveKey.has(`${o.storeId}|${(o.vendorName || '').trim().toLowerCase()}`)) return;
+      map.set(o.vendorId, { id: o.vendorId, name: o.vendorName, storeId: o.storeId, commissionPercent: Number(o.commissionVendorPercent) || 0, pin: '1234', status: 'ativo', createdAt: new Date().toISOString() });
+    });
+    return [...map.values()].filter(v => stores.some(s => s.id === v.storeId));
+  })();
+  const recuperar = async () => {
+    if (!window.confirm(`Recadastrar ${recuperaveis.length} vendedor(es) a partir dos pedidos antigos? Eles entram com o PIN 1234 e a última comissão usada. Depois você ajusta o que precisar.`)) return;
+    try { await updateVendors(current => [...current, ...recuperaveis.filter(r => !current.some(c => c.id === r.id))]); window.alert('Vendedores recadastrados. Confira a lista abaixo.'); }
+    catch (e) { window.alert('Não foi possível recuperar agora. Tente novamente.'); }
+  };
   const [aprovComm, setAprovComm] = useState({});
   const aprovar = async (v) => {
     const pct = Number(String(aprovComm[v.id] ?? '').replace(',', '.'));
@@ -3006,6 +3043,14 @@ function VendorsAdmin({ vendors, stores, updateVendors }) {
   };
   return (
     <div>
+      {recuperaveis.length > 0 && (
+        <div className="admin-form" style={{ marginBottom: 16 }}>
+          <strong>Vendedores encontrados nos pedidos antigos ({recuperaveis.length})</strong>
+          <p className="hint">Estes vendedores já fizeram orçamentos ou pedidos, mas não estão mais cadastrados. Dá para recadastrar todos de uma vez, com o PIN 1234 e a última comissão usada.</p>
+          <div className="muted" style={{ marginBottom: 8 }}>{recuperaveis.map(v => `${v.name} (${stores.find(s => s.id === v.storeId)?.name || '—'})`).join(' · ')}</div>
+          <button className="btn-primary" onClick={recuperar}>Recuperar estes vendedores</button>
+        </div>
+      )}
       {pendentes.length > 0 && (
         <div className="admin-form" style={{ marginBottom: 16 }}>
           <strong>Cadastros aguardando aprovação ({pendentes.length})</strong>
