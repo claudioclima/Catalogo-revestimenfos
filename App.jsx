@@ -1569,10 +1569,17 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const isPiscina = (c) => /PISCINA/i.test(catNoAccent(c));
   const ptSort = (a, b) => (a || '').localeCompare(b || '', 'pt-BR', { sensitivity: 'base' });
   const groups = new Map();
+  // Categorias escritas de jeitos parecidos (com/sem acento, maiúscula/minúscula, singular/plural) viram uma só.
+  const catKey = (c) => catNoAccent(c || 'Outros').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).map(w => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w)).join(' ');
   products.filter(p => p.active !== false && p.name).forEach(p => {
-    const key = (p.category || 'Outros').trim().toUpperCase();
-    if (!groups.has(key)) groups.set(key, { raw: (p.category || 'Outros').trim(), items: [] });
-    groups.get(key).items.push(p);
+    const key = catKey(p.category);
+    const raw = (p.category || 'Outros').trim();
+    if (!groups.has(key)) groups.set(key, { raw, items: [], names: new Map() });
+    const g = groups.get(key);
+    g.items.push(p);
+    g.names.set(raw, (g.names.get(raw) || 0) + 1);
+    // o nome mais usado (e, no empate, o que tem acento) é o que aparece no catálogo
+    g.raw = [...g.names.entries()].sort((a, b) => (b[1] - a[1]) || (/[^\u0000-\u007f]/.test(b[0]) - /[^\u0000-\u007f]/.test(a[0])))[0][0];
   });
   const cats = [...groups.values()].sort((a, b) => (isPiscina(a.raw) - isPiscina(b.raw)) || ptSort(a.raw, b.raw));
   cats.forEach(c => c.items.sort((a, b) => ptSort(a.name, b.name)));
@@ -1616,11 +1623,11 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const blockH = logoH + 17 + 9 + 9;
   const capaY = H / 2 - blockH / 2;
   const lh = drawLogo(cx0, capaY, logoW);
-  font('times', 'normal', 32); ink(C.dark); sp('Catálogo de Produtos', cx0, capaY + lh + 17, 0, 'center');
+  font('times', 'normal', 34); ink(C.dark); sp('Catálogo de Produtos', cx0, capaY + lh + 17, 0, 'center');
   const mes = new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-  font('helvetica', 'normal', 7.5); ink(C.sup); sp(catSafe(mes).toUpperCase(), cx0, capaY + lh + 26, 2, 'center');
+  font('helvetica', 'normal', 9.5); ink(C.sup); sp(catSafe(mes).toUpperCase(), cx0, capaY + lh + 27, 2, 'center');
   stroke(C.logo); doc.setLineWidth(0.3); doc.line(cx0 - 14, H - 20, cx0 + 14, H - 20);
-  font('helvetica', 'normal', 7); ink(C.mid); sp(contactLine, cx0, H - 13, 1.4, 'center');
+  font('helvetica', 'normal', 8.5); ink(C.mid); sp(contactLine, cx0, H - 13, 1.4, 'center');
 
   // ---- página do índice (reservada; preenchida no final, quando já sabemos os números das páginas) ----
   doc.addPage();
@@ -1629,7 +1636,7 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   const catPages = [];
 
   const pageHeader = (label) => {
-    font('helvetica', 'normal', 6.8); ink(C.mid); sp(label, LM, 17, 1.8);
+    font('helvetica', 'normal', 8); ink(C.mid); sp(label, LM, 17, 1.8);
     stroke(C.line); doc.setLineWidth(0.3); doc.line(LM, 21, RM, 21);
   };
 
@@ -1641,12 +1648,12 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
     catPages.push(doc.internal.getNumberOfPages());
     fill(C.dark); doc.rect(0, 0, W, H, 'F');
     fill(C.logo); doc.rect(0, 0, 7, H, 'F');
-    font('helvetica', 'normal', 9); ink(C.logo); sp(String(ci + 1).padStart(2, '0'), LM, 118, 3);
+    font('helvetica', 'normal', 11); ink(C.logo); sp(String(ci + 1).padStart(2, '0'), LM, 118, 3);
     stroke(C.logo); doc.setLineWidth(0.6); doc.line(LM, 124, LM + 18, 124);
     font('times', 'normal', 46); ink(C.white);
     const tl = doc.splitTextToSize(catName, 160);
     tl.slice(0, 3).forEach((ln, k) => doc.text(ln, LM, 146 + k * 19));
-    font('times', 'italic', 14); ink([225, 225, 214]);
+    font('times', 'italic', 16); ink([225, 225, 214]);
     const n = c.items.length;
     doc.text(`${n} ${n === 1 ? 'produto' : 'produtos'}`, LM, 146 + Math.min(tl.length, 3) * 19 + 2);
 
@@ -1672,32 +1679,38 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
         try { doc.addImage(d, 'JPEG', px, y, PH_W, PH_H); } catch (e) { fill(C.panel); doc.rect(px, y, PH_W, PH_H, 'F'); }
       } else {
         fill(C.panel); doc.rect(px, y, PH_W, PH_H, 'F');
-        font('helvetica', 'normal', 6.5); ink(C.sup); sp('IMAGEM EM BREVE', px + PH_W / 2, y + PH_H / 2 + 1, 2, 'center');
+        font('helvetica', 'normal', 8); ink(C.sup); sp('IMAGEM EM BREVE', px + PH_W / 2, y + PH_H / 2 + 1, 2, 'center');
       }
       // texto
-      font('helvetica', 'normal', 6.3); ink(C.mid); sp(catName.toUpperCase(), tx, y + 5, 1.8);
-      font('times', 'normal', 17); ink(C.dark);
-      const nl = doc.splitTextToSize(catNiceName(p.name), tw).slice(0, 2);
-      nl.forEach((ln, k) => doc.text(ln, tx, y + 13 + k * 7));
-      const ry = y + 13 + (nl.length - 1) * 7 + 4.5;
+      font('helvetica', 'normal', 7.4); ink(C.mid); sp(catName.toUpperCase(), tx, y + 5, 1.8);
+      const nm = catNiceName(p.name);
+      let nSize = 19, nLH = 8;
+      font('times', 'normal', nSize);
+      let nl = doc.splitTextToSize(nm, tw);
+      if (nl.length > 2) { nSize = 16.5; nLH = 7; font('times', 'normal', nSize); nl = doc.splitTextToSize(nm, tw); }
+      if (nl.length > 2) { nl = [nl[0], clipTo(nl.slice(1).join(' '), tw)]; }
+      ink(C.dark);
+      nl.forEach((ln, k) => doc.text(ln, tx, y + 14 + k * nLH));
+      const ry = y + 14 + (nl.length - 1) * nLH + 4.5;
       stroke(C.logo); doc.setLineWidth(0.5); doc.line(tx, ry, tx + 12, ry);
-      const specs = catSpecs(p);
-      let sy = ry + 7;
+      const allSpecs = catSpecs(p);
+      let sy = ry + 8;
+      const specs = allSpecs.filter((_, k) => sy + k * 7.2 <= y + PH_H - 10);
       specs.forEach(([lab, val]) => {
-        font('helvetica', 'normal', 5.8); ink(C.sup); sp(lab, tx, sy, 1.3);
-        font('helvetica', 'normal', 8.4); ink(C.txt);
-        const v = clipTo(val, tw - 30);
+        font('helvetica', 'normal', 6.6); ink(C.sup); sp(lab, tx, sy, 1.2);
+        font('helvetica', 'normal', 9.6); ink(C.txt);
+        const v = clipTo(val, tw - 31);
         doc.text(v, tx + tw, sy, { align: 'right' });
         stroke(C.line); doc.setLineWidth(0.2); doc.line(tx, sy + 2, tx + tw, sy + 2);
-        sy += 6.6;
+        sy += 7.2;
       });
       if (withPrice && Number(p.price) > 0) {
         const un = unitShort(productUnit(p));
         const pr = currency(p.price).replace(/\u00a0/g, ' ');
         const py = y + PH_H - 1;
-        font('times', 'normal', 17); ink(C.dark); doc.text(pr, tx, py);
+        font('times', 'normal', 19); ink(C.dark); doc.text(pr, tx, py);
         const pw = doc.getTextWidth(pr);
-        if (un) { font('times', 'italic', 10); ink(C.mid); doc.text(`/ ${un}`, tx + pw + 1.8, py); }
+        if (un) { font('times', 'italic', 11.5); ink(C.mid); doc.text(`/ ${un}`, tx + pw + 1.8, py); }
       }
     }
   }
@@ -1708,22 +1721,22 @@ async function buildCatalogPdf({ products, branding, withPrice, prepImage = catP
   stroke(C.logo); doc.setLineWidth(0.5); doc.line(LM, 46, LM + 14, 46);
   let iy = 66;
   cats.forEach((c, ci) => {
-    font('helvetica', 'normal', 7.5); ink(C.sup); sp(String(ci + 1).padStart(2, '0'), LM, iy, 2);
-    font('times', 'normal', 17); ink(C.dark); doc.text(clipTo(catNiceName(c.raw), 110), LM + 14, iy + 0.5);
-    font('times', 'italic', 10.5); ink(C.mid); doc.text(`${c.items.length} ${c.items.length === 1 ? 'produto' : 'produtos'}`, RM - 18, iy + 0.5, { align: 'right' });
-    font('helvetica', 'normal', 8.5); ink(C.txt); doc.text(String(catPages[ci]), RM, iy + 0.5, { align: 'right' });
+    font('helvetica', 'normal', 9); ink(C.sup); sp(String(ci + 1).padStart(2, '0'), LM, iy, 2);
+    font('times', 'normal', 19); ink(C.dark); doc.text(clipTo(catNiceName(c.raw), 100), LM + 14, iy + 0.5);
+    font('times', 'italic', 12.5); ink(C.mid); doc.text(`${c.items.length} ${c.items.length === 1 ? 'produto' : 'produtos'}`, RM - 18, iy + 0.5, { align: 'right' });
+    font('helvetica', 'normal', 10.5); ink(C.txt); doc.text(String(catPages[ci]), RM, iy + 0.5, { align: 'right' });
     stroke(C.line); doc.setLineWidth(0.2); doc.line(LM, iy + 4, RM, iy + 4);
     iy += 13;
   });
-  font('helvetica', 'normal', 7); ink(C.mid); sp(contactLine, LM, 262, 1.4);
-  if (withPrice) { font('times', 'italic', 9.5); ink(C.mid); doc.text('Valores sujeitos a alteração sem aviso prévio.', LM, 269); }
+  font('helvetica', 'normal', 8.5); ink(C.mid); sp(contactLine, LM, 262, 1.4);
+  if (withPrice) { font('times', 'italic', 11); ink(C.mid); doc.text('Valores sujeitos a alteração sem aviso prévio.', LM, 269); }
 
   // ---- rodapé das páginas de conteúdo ----
   footerPages.forEach(pg => {
     doc.setPage(pg);
     stroke(C.line); doc.setLineWidth(0.3); doc.line(LM, 284, RM, 284);
-    if (branding?.footerText) { font('times', 'italic', 9); ink(C.mid); doc.text(clipTo(catSafe(branding.footerText), 120), LM, 290); }
-    font('helvetica', 'normal', 6.3); ink(C.sup); sp(`TSX REVESTIMENTOS  ·  ${pg}`, RM, 290, 1.4, 'right');
+    if (branding?.footerText) { font('times', 'italic', 10.5); ink(C.mid); doc.text(clipTo(catSafe(branding.footerText), 120), LM, 290); }
+    font('helvetica', 'normal', 7.5); ink(C.sup); sp(`TSX REVESTIMENTOS  ·  ${pg}`, RM, 290, 1.4, 'right');
   });
   doc.setPage(1);
   return doc;
